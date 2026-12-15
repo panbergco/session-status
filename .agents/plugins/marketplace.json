@@ -1,0 +1,12 @@
+{
+  "name": "session-status",
+  "interface": { "displayName": "session-status" },
+  "plugins": [
+    {
+      "name": "session-status",
+      "source": { "source": "local", "path": "./" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

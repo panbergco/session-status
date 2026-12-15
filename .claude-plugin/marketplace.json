@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "session-status",
+  "description": "Full transcript-backed status reports across all compactions and parent sessions for Pi, Claude Code, Codex, oh-my-pi, Gemini CLI, and Antigravity.",
+  "owner": { "name": "panbergco", "url": "https://github.com/panbergco" },
+  "plugins": [
+    {
+      "name": "session-status",
+      "description": "Full transcript-backed status reports across all compactions and parent sessions for Pi, Claude Code, Codex, oh-my-pi, Gemini CLI, and Antigravity.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "session-status",
+  "version": "1.0.0",
+  "description": "Full transcript-backed status reports across all compactions and parent sessions for Pi, Claude Code, Codex, oh-my-pi, Gemini CLI, and Antigravity.",
+  "author": { "name": "panbergco", "url": "https://github.com/panbergco" },
+  "homepage": "https://github.com/panbergco/session-status",
+  "repository": "https://github.com/panbergco/session-status",
+  "license": "MIT",
+  "keywords": ["session-status", "transcript", "compaction", "progress", "human-expectations"]
+}

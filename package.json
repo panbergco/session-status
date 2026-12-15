@@ -1,0 +1,14 @@
+{
+  "name": "session-status",
+  "version": "1.0.0",
+  "description": "Full transcript-backed status reports across all compactions and parent sessions for Pi, Claude Code, Codex, oh-my-pi, Gemini CLI, and Antigravity.",
+  "keywords": ["pi-package", "skill", "session-status", "transcript", "compaction", "human-expectations"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/panbergco/session-status.git"
+  },
+  "pi": {
+    "skills": ["./skills"]
+  }
+}
