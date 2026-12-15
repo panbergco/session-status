@@ -336,6 +336,14 @@ def _candidates_gemini(target_cwd: str, root: Path, projects_file: Path = GEMINI
     return cands
 
 
+def _is_pi_acp_antigravity(path: Path) -> bool:
+    """True when an Antigravity brain is an ACP child spawned by Pi rather than a standalone session."""
+    try:
+        return "Instructions from Pi, the host application" in path.read_text(encoding="utf-8", errors="replace")[:2048]
+    except Exception:
+        return False
+
+
 def _candidates_antigravity(target_cwd: str, root: Path) -> list[Path]:
     if not root.is_dir():
         return []
@@ -441,12 +449,21 @@ def resolve_session(
         if harness_opt != "auto":
             raise FileNotFoundError(f"No {harness} session found for cwd={target_cwd}. Pass --session <path-or-id>.")
 
-    # Auto across every supported CLI: pick the freshest session matching target_cwd
+    # Auto across every supported CLI: pick the freshest session matching target_cwd.
+    # Ignore Antigravity ACP child brains spawned by Pi when Pi's own master session exists.
     ranked: list[tuple[float, str, Path]] = []
+    by_harness: dict[str, list[Path]] = {}
     for h_name, fn in finders.items():
         cands = fn()
         if cands:
-            ranked.append((cands[0].stat().st_mtime, h_name, cands[0]))
+            by_harness[h_name] = cands
+    has_pi = "pi" in by_harness or "omp" in by_harness
+    for h_name, cands in by_harness.items():
+        if h_name == "antigravity" and has_pi:
+            cands = [p for p in cands if not _is_pi_acp_antigravity(p)]
+            if not cands:
+                continue
+        ranked.append((cands[0].stat().st_mtime, h_name, cands[0]))
     if not ranked:
         raise FileNotFoundError(
             f"No session transcript found for cwd={target_cwd} across Pi/omp/Claude/Codex/Gemini/Antigravity. "
@@ -768,6 +785,28 @@ def parse_claude_session(
                 if current_turn is not None:
                     current_turn.reply_text = squish(clean, max_reply_chars)
 
+    # If the oldest active entry points to a parent UUID not in this file, look up the sibling session file.
+    claude_parent: str | None = None
+    if active_chain:
+        root_obj = active_chain[0][1]
+        root_parent = root_obj.get("parentUuid") or root_obj.get("logicalParentUuid")
+        if isinstance(root_parent, str) and root_parent not in by_uuid and path.parent.is_dir():
+            needle_a = f'"uuid":"{root_parent}"'
+            needle_b = f'"uuid": "{root_parent}"'
+            for sib in sorted(path.parent.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
+                if sib.resolve() == path.resolve():
+                    continue
+                try:
+                    with sib.open("r", encoding="utf-8", errors="replace") as sf:
+                        for raw in sf:
+                            if needle_a in raw or needle_b in raw:
+                                claude_parent = str(sib)
+                                break
+                except OSError:
+                    continue
+                if claude_parent:
+                    break
+
     return SessionDigest(
         harness="claude",
         session_id=session_id,
@@ -775,7 +814,7 @@ def parse_claude_session(
         cwd=cwd,
         started_at=started_at[:19],
         ended_at=ended_at[:19],
-        parent_session=None,
+        parent_session=claude_parent,
         total_lines=total_lines,
         active_entries=len(active_chain),
         off_branch_entries=off_branch,
@@ -1383,11 +1422,21 @@ def run_self_test() -> None:
         assert [t.entry_id for s in chain for t in s.turns if t.origin == "human"] == ["p1", "c1", "c5"]
         assert json.loads(lookup_entry(chain, "22222222:c5"))["text"] == "Drop A, do B"
 
-        # 2. Claude Code: logicalParentUuid bridge across compact_boundary + isCompactSummary + isMeta/isSidechain skip
-        cc_file = base / "33333333-3333-3333-3333-333333333333.jsonl"
+        # 2. Claude Code: cross-file parentUuid chase + logicalParentUuid bridge + isCompactSummary + isMeta/isSidechain skip
+        cc_dir = base / "claude" / "-tmp-demo"
+        cc_dir.mkdir(parents=True)
+        cc_parent = cc_dir / "30000000-0000-0000-0000-000000000000.jsonl"
+        cc_parent.write_text(
+            "\n".join(json.dumps(x) for x in [
+                {"type": "user", "uuid": "u0000000", "parentUuid": None, "sessionId": "30000000-0000-0000-0000-000000000000", "cwd": "/tmp/demo", "timestamp": "2026-11-30T23:00:00Z", "message": {"role": "user", "content": "Init repo"}},
+                {"type": "assistant", "uuid": "a0000000", "parentUuid": "u0000000", "sessionId": "30000000-0000-0000-0000-000000000000", "timestamp": "2026-11-30T23:05:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Repo ready."}]}},
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        cc_file = cc_dir / "33333333-3333-3333-3333-333333333333.jsonl"
         cc_file.write_text(
             "\n".join(json.dumps(x) for x in [
-                {"type": "user", "uuid": "u1111111", "parentUuid": None, "sessionId": "33333333-3333-3333-3333-333333333333", "cwd": "/tmp/demo", "timestamp": "2026-12-01T00:00:00Z", "message": {"role": "user", "content": "Build X"}},
+                {"type": "user", "uuid": "u1111111", "parentUuid": "a0000000", "sessionId": "33333333-3333-3333-3333-333333333333", "cwd": "/tmp/demo", "timestamp": "2026-12-01T00:00:00Z", "message": {"role": "user", "content": "Build X"}},
                 {"type": "user", "uuid": "m1111111", "parentUuid": "u1111111", "isMeta": True, "sessionId": "33333333-3333-3333-3333-333333333333", "timestamp": "2026-12-01T00:00:01Z", "message": {"role": "user", "content": "injected skill text"}},
                 {"type": "assistant", "uuid": "a1111111", "parentUuid": "m1111111", "sessionId": "33333333-3333-3333-3333-333333333333", "timestamp": "2026-12-01T00:01:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Built X."}]}},
                 {"type": "user", "uuid": "side1111", "parentUuid": "a1111111", "isSidechain": True, "sessionId": "33333333-3333-3333-3333-333333333333", "timestamp": "2026-12-01T00:01:30Z", "message": {"role": "user", "content": "subagent"}},
@@ -1398,8 +1447,9 @@ def run_self_test() -> None:
             encoding="utf-8",
         )
         cc_chain, _ = walk_lineage("claude", cc_file, roots=[])
-        assert len(cc_chain[0].compactions) == 1 and "Built X" in cc_chain[0].compactions[0].summary_head
-        assert [t.user_text for t in cc_chain[0].turns if t.origin == "human"] == ["Build X", "Now ship Y"]
+        assert len(cc_chain) == 2 and cc_chain[0].session_id == "30000000-0000-0000-0000-000000000000"
+        assert len(cc_chain[1].compactions) == 1 and "Built X" in cc_chain[1].compactions[0].summary_head
+        assert [t.user_text for s in cc_chain for t in s.turns if t.origin == "human"] == ["Init repo", "Build X", "Now ship Y"]
 
         # 3. Codex: session_meta + event_msg user/agent + compacted/context_compacted dedup
         cx_file = base / "rollout-2026-12-01T00-00-00-44444444-4444-4444-4444-444444444444.jsonl"
@@ -1437,13 +1487,14 @@ def run_self_test() -> None:
         assert [t.user_text for t in gm_chain[0].turns] == ["Check tests"]
         assert gm_chain[0].turns[0].reply_text == "All 10 tests pass."
 
-        # 5. Antigravity CLI JSONL
-        ag_dir = base / "66666666-6666-6666-6666-666666666666" / ".system_generated" / "logs"
+        # 5. Antigravity CLI JSONL + Pi-ACP child suppression in auto mode
+        ag_root = base / "ag"
+        ag_dir = ag_root / "66666666-6666-6666-6666-666666666666" / ".system_generated" / "logs"
         ag_dir.mkdir(parents=True)
         ag_file = ag_dir / "transcript.jsonl"
         ag_file.write_text(
             "\n".join(json.dumps(x) for x in [
-                {"step_index": "0", "type": "USER_INPUT", "created_at": "2026-12-01T00:00:00Z", "content": "<USER_REQUEST><system-instructions>sys</system-instructions>Deploy v2</USER_REQUEST>"},
+                {"step_index": "0", "type": "USER_INPUT", "created_at": "2026-12-01T00:00:00Z", "content": "<USER_REQUEST><system-instructions>Instructions from Pi, the host application you run in. /tmp/demo</system-instructions>Deploy v2</USER_REQUEST>"},
                 {"step_index": "1", "type": "PLANNER_RESPONSE", "created_at": "2026-12-01T00:01:00Z", "response": "Deployed v2."},
             ]) + "\n",
             encoding="utf-8",
@@ -1451,6 +1502,15 @@ def run_self_test() -> None:
         ag_chain, _ = walk_lineage("antigravity", ag_file, roots=[])
         assert ag_chain[0].session_id == "66666666-6666-6666-6666-666666666666"
         assert [t.user_text for t in ag_chain[0].turns] == ["Deploy v2"]
+        # Even though ag_file was written after Pi's child file, auto mode must prefer Pi's master session over a Pi-ACP child brain.
+        saved_env = {k: os.environ.pop(k, None) for k in ("PI_SESSION_FILE", "PI_SESSION_ID", "PI_CODING_AGENT", "AI_AGENT", "CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID")}
+        try:
+            picked_h, picked_p, _ = resolve_session(None, "/tmp/demo", harness_opt="auto", roots=[("pi", pi_root), ("antigravity", ag_root)])
+            assert picked_h == "pi" and picked_p == child, (picked_h, picked_p)
+        finally:
+            for k, v in saved_env.items():
+                if v is not None:
+                    os.environ[k] = v
 
     print("self-test OK (pi + claude + codex + gemini + antigravity)")
 
