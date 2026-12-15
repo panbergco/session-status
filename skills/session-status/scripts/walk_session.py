@@ -1316,11 +1316,64 @@ def lookup_entry(chain: list[SessionDigest], ref: str) -> str:
     raise LookupError(f"Entry {ref!r} not found in session lineage.")
 
 
-def format_markdown(
+def _build_era_blocks(
+    chain: list[SessionDigest],
+    include_automation: bool = False,
+) -> list[tuple[int, str, str, int, list[str]]]:
+    """Group turns across the whole lineage into global era blocks: (era_idx, sid8, harness, human_cnt, lines)."""
+    blocks: list[tuple[int, str, str, int, list[str]]] = []
+    era_idx = 0
+    for s in chain:
+        sid8 = s.session_id[:8]
+        grouped: dict[int, list[TurnRecord]] = {}
+        for t in s.turns:
+            if t.origin != "human" and not include_automation:
+                continue
+            grouped.setdefault(t.compaction_era, []).append(t)
+        for local_era in sorted(grouped):
+            turns = grouped[local_era]
+            lines = [f"\n### Era {era_idx} — Session `{sid8}` ({s.harness}, local era {local_era})"]
+            h_cnt = 0
+            for t in turns:
+                if t.origin == "human":
+                    h_cnt += 1
+                tag = "" if t.origin == "human" else f" [{t.origin}:{t.origin_reason}]"
+                lines.append(f"- `{sid8}:{t.entry_id}` [{t.timestamp}]{tag} **U:** {t.user_text}")
+                if t.prior_proposal and len(t.user_text) <= 40:
+                    lines.append(f"  - *Prior assistant context:* {t.prior_proposal}")
+                if t.reply_text:
+                    lines.append(f"  - **A:** {t.reply_text}")
+            blocks.append((era_idx, sid8, s.harness, h_cnt, lines))
+            era_idx += 1
+    return blocks
+
+
+def _parse_era_spec(spec: str) -> set[int]:
+    wanted: set[int] = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            lo, hi = int(a.strip()), int(b.strip())
+            wanted.update(range(lo, hi + 1))
+        else:
+            wanted.add(int(part))
+    return wanted
+
+
+def _default_spill_path(chain: list[SessionDigest]) -> Path:
+    sid8 = chain[-1].session_id[:8] if chain else "session"
+    base_dir = Path(os.environ.get("TMPDIR") or ("/var/tmp" if Path("/var/tmp").is_dir() else tempfile.gettempdir()))
+    return base_dir / f"session-status-{sid8}.md"
+
+
+def format_lineage_header(
     chain: list[SessionDigest],
     notes: list[str],
-    include_automation: bool = False,
-) -> str:
+    compact_compactions: bool = False,
+) -> list[str]:
     out: list[str] = []
     total_human = sum(sum(1 for t in s.turns if t.origin == "human") for s in chain)
     total_auto = sum(sum(1 for t in s.turns if t.origin != "human") for s in chain)
@@ -1353,33 +1406,100 @@ def format_markdown(
             out.append(f"  - `parentSession`: `{s.parent_session}`")
         if s.extra_session_ids:
             out.append(f"  - Earlier in-file session IDs: {', '.join(f'`{x}`' for x in s.extra_session_ids)}")
-        for c_idx, c in enumerate(s.compactions, 1):
-            tok = f", {c.tokens_before:,} tok" if c.tokens_before else ""
-            kept = f"firstKept=`{c.first_kept_entry_id}`, " if c.first_kept_entry_id else ""
-            head = f": {c.summary_head}" if c.summary_head else ""
-            out.append(
-                f"  - **{c.kind} #{c_idx}** `{c.entry_id}` @ `{c.timestamp}` ({kept}{c.reason}{tok}){head}"
-            )
+        if compact_compactions and len(s.compactions) > 40:
+            ids = ", ".join(f"`{c.entry_id}`" for c in s.compactions)
+            out.append(f"  - **All {len(s.compactions)} compaction IDs:** {ids}")
+        else:
+            for c_idx, c in enumerate(s.compactions, 1):
+                tok = f", {c.tokens_before:,} tok" if c.tokens_before else ""
+                kept = f"firstKept=`{c.first_kept_entry_id}`, " if c.first_kept_entry_id else ""
+                head = "" if compact_compactions else (f": {c.summary_head}" if c.summary_head else "")
+                out.append(
+                    f"  - **{c.kind} #{c_idx}** `{c.entry_id}` @ `{c.timestamp}` ({kept}{c.reason}{tok}){head}"
+                )
         if s.referenced_sessions:
             out.append(f"  - Referenced UUIDs in text: {', '.join(f'`{u}`' for u in s.referenced_sessions[:8])}")
+    return out
 
+
+def format_markdown(
+    chain: list[SessionDigest],
+    notes: list[str],
+    include_automation: bool = False,
+    era_filter: set[int] | None = None,
+) -> str:
+    blocks = _build_era_blocks(chain, include_automation=include_automation)
+    if era_filter is not None:
+        total_eras = len(blocks)
+        chosen = [b for b in blocks if b[0] in era_filter]
+        out = [
+            f"# Session Lineage Digest — Eras {min(era_filter)}..{max(era_filter)} (of 0..{max(0, total_eras - 1)})"
+            if era_filter
+            else "# Session Lineage Digest — Selected Eras"
+        ]
+        for _, _, _, _, lines in chosen:
+            out.extend(lines)
+        return "\n".join(out)
+
+    out = format_lineage_header(chain, notes, compact_compactions=False)
     out.append("\n## 2. Chronological Human Exchanges (Across All Compactions)")
-    for s in chain:
-        sid8 = s.session_id[:8]
-        last_era = -1
-        for t in s.turns:
-            if t.origin != "human" and not include_automation:
-                continue
-            if t.compaction_era != last_era:
-                out.append(f"\n### Session `{sid8}` ({s.harness}) — Era {t.compaction_era}")
-                last_era = t.compaction_era
-            tag = "" if t.origin == "human" else f" [{t.origin}:{t.origin_reason}]"
-            out.append(f"- `{sid8}:{t.entry_id}` [{t.timestamp}]{tag} **U:** {t.user_text}")
-            if t.prior_proposal and len(t.user_text) <= 40:
-                out.append(f"  - *Prior assistant context:* {t.prior_proposal}")
-            if t.reply_text:
-                out.append(f"  - **A:** {t.reply_text}")
+    for _, _, _, _, lines in blocks:
+        out.extend(lines)
+    return "\n".join(out)
 
+
+def format_coverage_index(
+    chain: list[SessionDigest],
+    notes: list[str],
+    full_text: str,
+    spill_path: Path | None,
+    include_automation: bool = False,
+    chunk_budget: int = 18000,
+) -> str:
+    blocks = _build_era_blocks(chain, include_automation=include_automation)
+    total_eras = len(blocks)
+    total_lines = full_text.count("\n") + 1
+    out = format_lineage_header(chain, notes, compact_compactions=True)
+
+    # Compute chunk plan where each --eras range stays under chunk_budget bytes.
+    chunks: list[tuple[int, int, int, int]] = []  # (start_era, end_era, human_turns, bytes)
+    cur_start: int | None = None
+    cur_end = 0
+    cur_h = 0
+    cur_b = 0
+    for era_idx, _, _, h_cnt, lines in blocks:
+        b_len = sum(len(ln) + 1 for ln in lines)
+        if cur_start is not None and cur_b + b_len > chunk_budget:
+            chunks.append((cur_start, cur_end, cur_h, cur_b))
+            cur_start = None
+            cur_h = 0
+            cur_b = 0
+        if cur_start is None:
+            cur_start = era_idx
+        cur_end = era_idx
+        cur_h += h_cnt
+        cur_b += b_len
+    if cur_start is not None:
+        chunks.append((cur_start, cur_end, cur_h, cur_b))
+
+    out.append("\n## 2. Full-Coverage Read Plan (MANDATORY — Read ALL Eras 0.." + str(max(0, total_eras - 1)) + ")")
+    if spill_path is not None:
+        out.append(
+            f"- **Full untruncated digest written to:** `{spill_path}` "
+            f"({len(full_text):,} bytes, {total_lines:,} lines — exceeded stdout cap so nothing was silently truncated)."
+        )
+    out.append(
+        f"- **Total eras with turns:** {total_eras} (`0..{max(0, total_eras - 1)}`) split into **{len(chunks)} bounded chunk(s)** (each ≤ {chunk_budget:,} bytes):"
+    )
+    sess_arg = chain[-1].file_path if chain else ""
+    script_path = Path(__file__).resolve()
+    for idx, (lo, hi, h_cnt, b_len) in enumerate(chunks, 1):
+        spec = f"{lo}" if lo == hi else f"{lo}-{hi}"
+        out.append(
+            f"  - **Chunk {idx}/{len(chunks)}** (eras `{spec}`, {h_cnt} human turns, ~{b_len:,} B): "
+            f"`python3 '{script_path}' --session '{sess_arg}' --eras {spec}`"
+        )
+    out.append("- Or read the full spilled file sequentially in line ranges until EOF; do NOT stop at the last few compactions.")
     return "\n".join(out)
 
 
@@ -1531,6 +1651,10 @@ def main() -> int:
     ap.add_argument("--include-automation", action="store_true", help="Include wakeup/system/automation turns in the exchange list")
     ap.add_argument("--automation-prefix", action="append", default=[], help="Extra prefix marking automated user-role turns (also reads SESSION_STATUS_AUTOMATION_PREFIXES)")
     ap.add_argument("--entry", help="Print the full raw text of one entry (<session-prefix>:<entry-id>)")
+    ap.add_argument("--eras", help="Print only specific global era indices/ranges (e.g. '0-5' or '0,2,4-6') to page long sessions without truncation")
+    ap.add_argument("--index", action="store_true", help="Print only the compact Coverage Index and bounded --eras chunk plan")
+    ap.add_argument("--out", help="Write full untruncated Markdown digest to this path")
+    ap.add_argument("--max-bytes", type=int, default=24000, help="Auto-spill full digest to file and print Coverage Index when stdout exceeds this byte limit (0 = disable)")
     ap.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON instead of Markdown")
     ap.add_argument("--max-user-chars", type=int, default=240)
     ap.add_argument("--max-reply-chars", type=int, default=240)
@@ -1573,7 +1697,31 @@ def main() -> int:
             }
             print(json.dumps(payload, indent=2, ensure_ascii=False))
         else:
-            print(format_markdown(chain, notes, include_automation=args.include_automation))
+            if args.eras:
+                wanted = _parse_era_spec(args.eras)
+                print(format_markdown(chain, notes, include_automation=args.include_automation, era_filter=wanted))
+            else:
+                full_md = format_markdown(chain, notes, include_automation=args.include_automation)
+                spill_path = Path(args.out).expanduser() if args.out else None
+                if args.index or (args.max_bytes > 0 and len(full_md.encode("utf-8")) > args.max_bytes):
+                    if spill_path is None:
+                        spill_path = _default_spill_path(chain)
+                    spill_path.parent.mkdir(parents=True, exist_ok=True)
+                    spill_path.write_text(full_md, encoding="utf-8")
+                    print(
+                        format_coverage_index(
+                            chain,
+                            notes,
+                            full_md,
+                            spill_path,
+                            include_automation=args.include_automation,
+                        )
+                    )
+                else:
+                    if spill_path is not None:
+                        spill_path.parent.mkdir(parents=True, exist_ok=True)
+                        spill_path.write_text(full_md, encoding="utf-8")
+                    print(full_md)
         return 0
     except BrokenPipeError:
         return 0

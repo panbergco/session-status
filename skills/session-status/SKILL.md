@@ -24,10 +24,12 @@ python3 scripts/walk_session.py --follow-refs
 ```
 
 - Auto-detects the running CLI from environment markers (`PI_SESSION_FILE` / `PI_SESSION_ID`, `OMP_SESSION_FILE`, `CLAUDECODE` / `CLAUDE_SESSION_ID`, `CODEX_THREAD_ID`, `ANTIGRAVITY_CONVERSATION_ID`, `GEMINI_CLI`) or picks the freshest transcript matching `$PWD` across all supported CLIs.
+- **One authoritative transcript per outer CLI (ACP/backend rule):** When running Pi or `omp` with an ACP model backend (for example, Antigravity), the outer Pi session `.jsonl` ALREADY holds 100% of human prompts, assistant replies, and compactions. Backend ACP conversation IDs rotate on every compaction/turn — do **not** enumerate or read backend ACP conversation folders as missing session history (only inspect a backend log if you need a raw tool trace absent from Pi's log).
+- **Mandatory 100% era coverage (never stop at the last few compactions):** For long sessions (e.g., 10–50+ compactions) whose digest exceeds 24 KB, `walk_session.py` automatically writes the full untruncated digest to disk and prints a **Coverage Index** with exact bounded `--eras <start>-<end>` chunk commands covering `Era 0..N`. You MUST read **every chunk from `Era 0` through `Era N`** (or read the entire spilled digest file to EOF) before synthesizing outcomes — never read only the last 5 compactions or ask the user whether to redo the report with the rest.
 - Pass `--harness <pi|omp|claude|codex|gemini|antigravity>` or `--session <path-or-uuid>` to target a specific session or resolve ambiguity when multiple sessions exist in the same folder.
 - Walks every compaction boundary back to turn 1:
   - **Pi / omp:** follows `parentSession` (and `.moved` fallbacks) and the active `id`/`parentId` tree across all `compaction` and `branch_summary` entries.
-  - **Claude Code:** walks `parentUuid` and bridges `compact_boundary` via `logicalParentUuid`, attaching `isCompactSummary` summaries and skipping `isMeta` / `isSidechain` noise.
+  - **Claude Code:** walks `parentUuid`, bridges `compact_boundary` via `logicalParentUuid`, chases unresolved cross-file parent UUIDs in the same project directory, attaches `isCompactSummary` summaries, and skips `isMeta` / `isSidechain` noise.
   - **Codex:** streams `rollout-*.jsonl` across `compacted` / `context_compacted` markers.
   - **Gemini / Antigravity:** walks full chat JSON / `transcript.jsonl` (using `transcript_full.jsonl` for untruncated `--entry` lookup).
 - Separates `human` turns from `automation` (wakeups, scheduled triggers, `<system-reminder>`, `<task-notification>`, local-command wrappers; add custom prefixes via `--automation-prefix` or `SESSION_STATUS_AUTOMATION_PREFIXES`).
@@ -108,6 +110,7 @@ Use this exact structure (UPPERCASE headers, TWO spaces after each icon, concise
 📜  TRANSCRIPT LINEAGE & BLIND SPOTS
 
 - **Sessions traversed:** `<full-session-uuid>` (`<harness>`, `<start>` → `<end>`, `<N>` human turns, `<M>` compactions: `<comp-id-1>`, `<comp-id-2>`, …) [plus any `parentSession` / referenced ancestor IDs].
+- **Era coverage:** `0..N` (`100%` of `<M>` compactions read).
 - **Blind spots:** <checks not re-verified live, off-branch entries skipped, or external systems not queried.>
 ```
 
